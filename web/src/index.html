@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>YieldSpace: An interest-rate market as a Uniswap v4 pool: the curve quotes a yield rather than a price, and converges to par at maturity on its own</title>
-<meta name="description" content="An interest-rate market as a Uniswap v4 pool: the curve quotes a yield rather than a price, and converges to par at maturity on its own.">
+<title>YieldSpace: a Uniswap v4 hook for fixed-rate pools that converge to par</title>
+<meta name="description" content="A Uniswap v4 hook that swaps the pool curve for x^(1-t) + y^(1-t) = k, so a claim and its underlying quote an interest rate and converge to par at maturity. Maturity, fee and share token fixed at deployment. Unaudited.">
 <link rel="canonical" href="https://yield-space.pages.dev/">
 <meta name="robots" content="index, follow, max-image-preview:large">
 <meta name="theme-color" content="#07080b">
@@ -12,20 +12,20 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="YieldSpace">
 <meta property="og:title" content="YieldSpace">
-<meta property="og:description" content="An interest-rate market as a Uniswap v4 pool: the curve quotes a yield rather than a price, and converges to par at maturity on its own.">
+<meta property="og:description" content="A Uniswap v4 hook that swaps the pool curve for x^(1-t) + y^(1-t) = k, so a claim and its underlying quote an interest rate and converge to par at maturity. Maturity, fee and share token fixed at deployment. Unaudited.">
 <meta property="og:url" content="https://yield-space.pages.dev/">
 <meta property="og:image" content="https://yield-space.pages.dev/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="YieldSpace">
-<meta name="twitter:description" content="An interest-rate market as a Uniswap v4 pool: the curve quotes a yield rather than a price, and converges to par at maturity on its own.">
+<meta name="twitter:description" content="A Uniswap v4 hook that swaps the pool curve for x^(1-t) + y^(1-t) = k, so a claim and its underlying quote an interest rate and converge to par at maturity. Maturity, fee and share token fixed at deployment. Unaudited.">
 <meta name="twitter:image" content="https://yield-space.pages.dev/og.png">
 
 <link rel="stylesheet" href="/assets/site.css">
 <link rel="alternate" type="text/plain" title="For language models" href="/llms.txt">
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"YieldSpace","description":"An interest-rate market as a Uniswap v4 pool: the curve quotes a yield rather than a price, and converges to par at maturity on its own.","url":"https://yield-space.pages.dev","codeRepository":"https://github.com/nirholas/yield-space","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"curve, custom-curve, fixed-rate, maturity, rates","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"YieldSpace","description":"A Uniswap v4 hook that swaps the pool curve for x^(1-t) + y^(1-t) = k, so a claim and its underlying quote an interest rate and converge to par at maturity. Maturity, fee and share token fixed at deployment. Unaudited.","url":"https://yield-space.pages.dev","codeRepository":"https://github.com/nirholas/yield-space","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"curve, custom-curve, fixed-rate, maturity, rates","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -72,30 +72,46 @@
 
   <section class="shell">
     <h2 id="how">How it works</h2>
-      <p>A zero-coupon claim is worth less than the thing it pays out, by exactly the interest between now and maturity, and that discount shrinks to nothing as maturity arrives. Quote it on a constant-product curve and the curve does not know that. It prices the claim as a permanently distinct asset, so the pool's own convergence to par is something arbitrageurs have to impose on it, trade by trade, and the liquidity provider pays for every one of those trades.</p>
-      <p>YieldSpace, from the Yield protocol's 2019 paper, is the curve that knows. It holds x^(1 - t) + y^(1 - t) = k where `t` is the time to maturity as a fraction of a year. Far from maturity `t` is large, the exponent is small, and the curve is steep: a big discount, and the pool quotes a rate.</p>
-      <p>As maturity approaches `t` goes to zero, the exponent goes to one, and the invariant becomes `x + y = k`, a constant-sum pool that trades one for one. The convergence is the curve, not an arbitrage opportunity, so nobody has to be paid to enforce it. The consequence for the provider is the whole point.</p>
-      <p>On a constant-product pool, holding a maturing claim means being run over as it converges. Here the pool moves with it, so what the provider earns is fees on rate trading rather than a slow bleed to whoever noticed the calendar. `currency0` is the underlying and `currency1` is the claim on it.</p>
-      <p>The pool's implied rate is published by {impliedRate}, in ray per year, which is the number this market is actually about.</p>
+      <p>A zero-coupon claim is worth less than the thing it pays out, by the interest between now and maturity, and that discount shrinks to nothing as maturity arrives. A constant-product curve does not know that: it prices the claim as a permanently distinct asset, so the pool's convergence to par is something arbitrageurs have to impose trade by trade, and the liquidity provider pays for each of those trades.</p>
+      <p>YieldSpace holds <code>x^(1 - t) + y^(1 - t) = k</code>, where <code>x</code> and <code>y</code> are the hook's reserves and <code>t</code> is the time to maturity as a fraction of a year. Far from maturity <code>t</code> is large, the exponent is small and the curve is steep: a big discount, and the pool quotes a rate. As maturity approaches the exponent goes to one and the invariant becomes <code>x + y = k</code>, a pool that trades one for one. Holding the reserves still and letting time pass is enough to move the price towards par; a Foundry test pins that.</p>
+      <p>The time left is capped at 364 days, because at a full year the exponent would reach zero and the curve would stop being a market. A claim further out than that is priced as if it were 364 days out.</p>
+      <p><code>impliedRate()</code> reads the marginal price of currency1 in currency0, <code>(x / y)^t</code>, and annualises the discount simply: <code>(1 / price - 1) * (365 days / timeLeft)</code>, in 18 decimals. It is zero at or after maturity and at or above par.</p>
+      <p>The fee is charged on the unspecified side of the swap and stays in the reserves. The hook replaces the swap in <code>beforeSwap</code>, so the pool key's own fee field is never charged. There are no ticks: providers deposit both tokens through the hook and receive an ERC-20 share token. One hook serves exactly one pool.</p>
 
     <div class="callout callout--prior"><h3>Prior art</h3><p>The curve is the Yield protocol's YieldSpace (Niemerg, Robinson, Livnev, 2019), and Notional and Pendle ship relatives of it. All of them are their own AMMs. Bringing it to v4 as a custom curve, so a fixed-rate market is an ordinary pool that every v4 router, indexer and position manager already understands, is the contribution here; the maths is deliberately theirs.</p></div>
-    <div class="callout callout--warn"><h3>Where it does not help</h3><p>The time term is clamped at one year, so a claim maturing further out than that is priced as if it matured in a year and the pool will quote it wrong until it comes inside the window. The pool also has no idea whether the claim is honoured: it converges to par because the clock says so, and if the issuer defaults the curve keeps confidently quoting par on a worthless asset. That risk belongs to whoever chose the pair.</p></div>
+    <div class="callout callout--warn"><h3>Where it does not help</h3><p>A claim more than 364 days from maturity is priced as if it were 364 days out, so its rate is not meaningful until it comes inside that window. The pool also has no idea whether the claim is honoured: it converges to par because the clock says so, and if the issuer defaults the curve keeps confidently quoting par on a worthless asset. That risk belongs to whoever chose the pair.</p></div>
 
     <h2 id="using">Using it</h2>
     <p>
-      Uniswap v4 removed <code>hookData</code> from <code>initialize</code>, so per-pool parameters arrive out of band.
-      Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards,
-      including you.
+      The maturity, fee and share token are constructor arguments, fixed for the life of the hook. Deploy one hook per
+      pool, then initialize the pool with the hook's address in the key. Liquidity goes through the hook
+      (<code>addLiquidity</code>, <code>removeLiquidity</code>), not the <code>PoolManager</code>.
     </p>
-    <pre><code>poolManager.initialize(key, startingSqrtPriceX96);</code></pre>
-    
+    <pre><code>// Matures in 180 days, 0.10% fee, ERC-20 share token "YieldSpace LP".
+YieldSpaceHook hook = new YieldSpaceHook{salt: salt}(
+    poolManager, block.timestamp + 180 days, 10, "YieldSpace LP", "YS-LP"
+);
+
+poolManager.initialize(key, startingSqrtPriceX96); // key.hooks = IHooks(address(hook))
+
+uint256 rate = hook.impliedRate(); // 18 decimals, 0.05e18 is 5%</code></pre>
 
     <h3>Parameters</h3>
-    <p>This hook takes no per-pool configuration.</p>
+    <table>
+      <thead><tr><th>Parameter</th><th>Unit</th><th>Limits</th></tr></thead>
+      <tbody>
+        <tr><td><code>maturity</code></td><td>Unix timestamp in seconds</td><td>After the deploy block's timestamp, else <code>MaturityInThePast()</code>. Priced for up to 364 days of time left</td></tr>
+        <tr><td><code>swapFeeBps</code></td><td>Basis points of the curve's quoted amount, kept in the reserves</td><td>Below 10000, else <code>InvalidFee()</code></td></tr>
+        <tr><td><code>shareName</code>, <code>shareSymbol</code></td><td>ERC-20 liquidity share token</td><td>Any strings</td></tr>
+      </tbody>
+    </table>
+    <p>
+      The curve is symmetric in the two reserves, so the hook cannot tell which token is the claim:
+      <code>impliedRate()</code> assumes currency1 is the claim and currency0 the underlying.
+    </p>
 
     <h3>From TypeScript</h3>
-    <pre><code>npm i @hookforge/sdk
-
+    <pre><code>// @hookforge/sdk is not on npm yet: build it from a clone of the HookForge repository
 import {getHook, hookAddress, poolKeyFor} from "@hookforge/sdk";
 
 const hook = getHook("yield-space");
@@ -162,8 +178,8 @@ forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast --verify</code><
     <div class="callout callout--warn">
       <h3>Status</h3>
       <p>
-        <strong>Unaudited.</strong> Built to an audited shape, on OpenZeppelin's audited hook bases, and tested against
-        a real <code>PoolManager</code>. No third party has reviewed it. Read "where it does not help" above before
+        <strong>Unaudited.</strong> It extends OpenZeppelin's <code>BaseCustomCurve</code> hook base and is tested against
+        a real <code>PoolManager</code> (21 Foundry tests). No third party has reviewed it. Read "where it does not help" above before
         putting money behind it. Not affiliated with Uniswap Labs.
       </p>
     </div>

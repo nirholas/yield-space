@@ -18,6 +18,12 @@ This hook needs `0x2a88` in those bits, from claiming:
 export PRIVATE_KEY=0x...
 export RPC_URL=https://mainnet.base.org
 
+# The pool's terms are constructor arguments and cannot change after deployment (see .env.example).
+export MATURITY=1827000000   # Unix timestamp in seconds, in the future; priced for up to 364 days of time left
+export SWAP_FEE_BPS=10       # below 10000
+export SHARE_NAME="YieldSpace LP"
+export SHARE_SYMBOL=YS-LP
+
 # Dry run. Mines the salt, prints the address, sends nothing.
 forge script script/Deploy.s.sol --rpc-url $RPC_URL
 

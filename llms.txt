@@ -1,12 +1,13 @@
 # yield-space
 
-> An interest-rate market as a Uniswap v4 pool: the curve quotes a yield rather than a price, and converges to par at maturity on its own.
+> YieldSpace is a Uniswap v4 hook that swaps a pool's curve for the Yield protocol's x^(1-t) + y^(1-t) = k, so a pool of a zero-coupon claim and its underlying quotes an interest rate and converges to par at maturity. Maturity, fee and share token fixed at deployment; one hook, one pool; no owner. Unaudited.
 
 yield-space is an open-source repository by nirholas, part of the three.ws ecosystem.
 
 ## Docs
 
 - [README](https://github.com/nirholas/yield-space/blob/HEAD/README.md): install, usage and reference
+- [FAQ](https://github.com/nirholas/yield-space/blob/HEAD/README.md#faq)
 - [How it works](https://github.com/nirholas/yield-space/blob/HEAD/README.md#how-it-works)
 - [Prior art](https://github.com/nirholas/yield-space/blob/HEAD/README.md#prior-art)
 - [Where it does not help](https://github.com/nirholas/yield-space/blob/HEAD/README.md#where-it-does-not-help)

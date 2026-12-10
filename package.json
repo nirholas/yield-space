@@ -2,7 +2,7 @@
   "name": "yield-space",
   "version": "1.0.0",
   "private": true,
-  "description": "An interest-rate market as a Uniswap v4 pool: the curve quotes a yield rather than a price, and converges to par at maturity on its own.",
+  "description": "YieldSpace is a Uniswap v4 hook that swaps a pool's curve for the Yield protocol's x^(1-t) + y^(1-t) = k, so a pool of a zero-coupon claim and its underlying quotes an interest rate and converges to par at maturity. Maturity, fee and share token fixed at deployment; one hook, one pool; no owner. Unaudited.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -12,15 +12,18 @@
   "keywords": [
     "uniswap",
     "uniswap-v4",
+    "uniswap-v4-hooks",
     "uniswap-hooks",
-    "defi",
     "amm",
-    "solidity",
-    "curve",
     "custom-curve",
     "fixed-rate",
-    "maturity",
-    "rates"
+    "yield-curve",
+    "zero-coupon",
+    "interest-rate",
+    "liquidity-provider",
+    "solidity",
+    "foundry",
+    "defi"
   ],
   "scripts": {
     "build": "node web/build.mjs",

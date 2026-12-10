@@ -6,18 +6,29 @@
 import {YieldSpaceHook} from "yield-space/src/hooks/YieldSpaceHook.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 
+// Constructor arguments are fixed for the life of the hook: the PoolManager, the maturity (a Unix timestamp in
+// seconds, in the future), the swap fee in basis points (below 10000) and the ERC-20 share token's name and symbol.
+// On a live chain deploy with a mined CREATE2 salt so the address carries the flag bits: script/Deploy.s.sol.
+YieldSpaceHook hook = new YieldSpaceHook{salt: salt}(
+    poolManager, block.timestamp + 180 days, 10, "YieldSpace LP", "YS-LP"
+);
+
 PoolKey memory key = PoolKey({
-    currency0: currencyA,          // must sort below currency1
+    currency0: currencyA,          // must sort below currency1; currency1 is taken to be the claim
     currency1: currencyB,
-    fee: 3000,
-    tickSpacing: 60,
+    fee: 0,                        // never charged: the hook's swapFeeBps is the only fee
+    tickSpacing: 60,               // ignored by the curve
     hooks: IHooks(address(hook))
 });
 
-poolManager.initialize(key, startingSqrtPriceX96);
+poolManager.initialize(key, startingSqrtPriceX96);   // one hook serves one pool
 ```
 
+Liquidity goes through the hook (`hook.addLiquidity(...)`, `hook.removeLiquidity(...)`), not the `PoolManager`. Read `hook.quote(zeroForOne, exactInput, amount)` before a swap and `hook.impliedRate()` (18 decimals) for the rate.
+
 ## From TypeScript
+
+`@hookforge/sdk` is not published to npm. Build it from a clone of [HookForge](https://github.com/nirholas/hookforge) (`npm run build -w @hookforge/registry -w @hookforge/sdk`).
 
 ```ts
 import {getHook, hookAddress, poolKeyFor, poolId} from "@hookforge/sdk";

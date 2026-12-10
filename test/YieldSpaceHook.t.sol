@@ -7,6 +7,8 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {CustomRevert} from "@uniswap/v4-core/src/libraries/CustomRevert.sol";
+import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {BaseCustomAccounting} from "uniswap-hooks/base/BaseCustomAccounting.sol";
 
 import {YieldSpaceHook} from "src/hooks/YieldSpaceHook.sol";
@@ -156,5 +158,126 @@ contract YieldSpaceHookTest is ForgeTest {
         uint256 before = hook.invariant();
         swap(poolKey, zeroForOne, -int256(amount), ZERO_BYTES);
         assertGe(hook.invariant(), before, "the invariant only ever grows, by the fee");
+    }
+
+    /// @dev A hook for a claim maturing `daysOut` days from now, funded 100/100 and ready to swap through.
+    function _farHook(uint256 daysOut, uint160 namespace) private returns (YieldSpaceHook far, PoolKey memory farKey) {
+        far = YieldSpaceHook(
+            deployHookToNamespace(
+                "src/hooks/YieldSpaceHook.sol:YieldSpaceHook",
+                FLAGS,
+                abi.encode(address(manager), block.timestamp + daysOut * 1 days, FEE_BPS, "Far LP", "FAR-LP"),
+                namespace
+            )
+        );
+        farKey = PoolKey(currency0, currency1, 0, 120, IHooks(address(far)));
+        manager.initialize(farKey, SQRT_PRICE_1_1);
+        IERC20(Currency.unwrap(currency0)).approve(address(far), type(uint256).max);
+        IERC20(Currency.unwrap(currency1)).approve(address(far), type(uint256).max);
+        far.addLiquidity(
+            BaseCustomAccounting.AddLiquidityParams({
+                amount0Desired: 100e18,
+                amount1Desired: 100e18,
+                amount0Min: 0,
+                amount1Min: 0,
+                deadline: block.timestamp + 1,
+                tickLower: 0,
+                tickUpper: 0,
+                userInputSalt: bytes32(0)
+            })
+        );
+    }
+
+    function test_aClaimMoreThanAYearOutStillQuotesNearPar() public {
+        // The time term is clamped, so a claim maturing 400 days out is priced as paper a little under a year out.
+        // Balanced reserves of a claim at par must trade close to one for one, whatever the maturity.
+        (YieldSpaceHook far, PoolKey memory farKey) = _farHook(400, 0x7777);
+
+        uint256 quoted = far.quote(true, true, 1e18);
+        assertApproxEqRel(quoted, 1e18, 0.05e18, "1 unit in at balanced reserves must not pay out a large share of the pool");
+
+        BalanceDelta delta = swap(farKey, true, -1e18, ZERO_BYTES);
+        assertApproxEqRel(uint256(uint128(delta.amount1())), 1e18, 0.05e18, "and the executed swap pays the same");
+    }
+
+    function test_theQuoteIsContinuousAcrossTheOneYearClamp() public {
+        // Just inside and just outside the clamp the pool must quote the same thing, give or take the day of drift.
+        (YieldSpaceHook inside,) = _farHook(364, 0x8888);
+        (YieldSpaceHook outside,) = _farHook(366, 0x9998);
+        assertApproxEqRel(inside.quote(true, true, 1e18), outside.quote(true, true, 1e18), 0.01e18);
+    }
+
+    function test_oneHookServesOnePool() public {
+        // The first pool to initialize binds the hook. A second pool key naming the same hook is refused.
+        PoolKey memory second = PoolKey(currency0, currency1, 0, 120, IHooks(address(hook)));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(hook),
+                IHooks.beforeInitialize.selector,
+                abi.encodeWithSelector(BaseCustomAccounting.AlreadyInitialized.selector),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        manager.initialize(second, SQRT_PRICE_1_1);
+    }
+
+    function test_liquidityCanOnlyBeAddedThroughTheHook() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(hook),
+                IHooks.beforeAddLiquidity.selector,
+                abi.encodeWithSelector(BaseCustomAccounting.LiquidityOnlyViaHook.selector),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        modifyLiquidityRouter.modifyLiquidity(
+            poolKey, ModifyLiquidityParams({tickLower: -60, tickUpper: 60, liquidityDelta: 1e18, salt: 0}), ZERO_BYTES
+        );
+    }
+
+    function test_theFirstDepositMintsSharesToTheCallerAndLocksAThousand() public view {
+        // sqrt(100e18 * 100e18) = 100e18 shares, of which 1000 stay in the hook for good.
+        assertEq(hook.balanceOf(address(this)), 100e18 - 1_000, "the depositor holds the rest");
+        assertEq(hook.balanceOf(address(hook)), 1_000, "the minimum is locked in the hook");
+        assertEq(hook.totalSupply(), 100e18);
+    }
+
+    function test_theKeysFeeFieldIsNeverCharged() public {
+        // A key that advertises a 0.30% fee: the hook replaces the swap, so only swapFeeBps applies.
+        YieldSpaceHook priced = YieldSpaceHook(
+            deployHookToNamespace(
+                "src/hooks/YieldSpaceHook.sol:YieldSpaceHook",
+                FLAGS,
+                abi.encode(address(manager), block.timestamp + 180 days, FEE_BPS, "Priced LP", "PR-LP"),
+                0xAAA1
+            )
+        );
+        PoolKey memory pricedKey = PoolKey(currency0, currency1, 3000, 60, IHooks(address(priced)));
+        manager.initialize(pricedKey, SQRT_PRICE_1_1);
+        IERC20(Currency.unwrap(currency0)).approve(address(priced), type(uint256).max);
+        IERC20(Currency.unwrap(currency1)).approve(address(priced), type(uint256).max);
+        priced.addLiquidity(
+            BaseCustomAccounting.AddLiquidityParams({
+                amount0Desired: 100e18,
+                amount1Desired: 100e18,
+                amount0Min: 0,
+                amount1Min: 0,
+                deadline: block.timestamp + 1,
+                tickLower: 0,
+                tickUpper: 0,
+                userInputSalt: bytes32(0)
+            })
+        );
+
+        uint256 quoted = priced.quote(true, true, 1e18);
+        BalanceDelta delta = swap(pricedKey, true, -1e18, ZERO_BYTES);
+        assertEq(uint256(uint128(delta.amount1())), quoted, "the trader receives the hook's quote, not that less 0.30%");
+    }
+
+    function test_aBalancedPoolQuotesNoRate() public view {
+        // Reserves at one to one put the claim at par, so there is no discount and no yield to report.
+        assertEq(hook.impliedRate(), 0);
     }
 }

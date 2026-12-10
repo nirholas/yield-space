@@ -32,12 +32,12 @@ import {ForgeCurveHook} from "../base/ForgeCurveHook.sol";
  * rather than a slow bleed to whoever noticed the calendar.
  *
  * `currency0` is the underlying and `currency1` is the claim on it. The pool's implied rate is published by
- * {impliedRate}, in ray per year, which is the number this market is actually about.
+ * {impliedRate}, annualised and in 18 decimals, which is the number this market is actually about.
  *
  * @custom:slug yield-space
  * @custom:family Curves
  * @custom:prior-art The curve is the Yield protocol's YieldSpace (Niemerg, Robinson, Livnev, 2019), and Notional and Pendle ship relatives of it. All of them are their own AMMs. Bringing it to v4 as a custom curve, so a fixed-rate market is an ordinary pool that every v4 router, indexer and position manager already understands, is the contribution here; the maths is deliberately theirs.
- * @custom:limitation The time term is clamped at one year, so a claim maturing further out than that is priced as if it matured in a year and the pool will quote it wrong until it comes inside the window. The pool also has no idea whether the claim is honoured: it converges to par because the clock says so, and if the issuer defaults the curve keeps confidently quoting par on a worthless asset. That risk belongs to whoever chose the pair.
+ * @custom:limitation The time term is clamped at 364 days, so a claim maturing further out than that is priced as if it matured in 364 days and the pool will quote it wrong until it comes inside the window. The pool also has no idea whether the claim is honoured: it converges to par because the clock says so, and if the issuer defaults the curve keeps confidently quoting par on a worthless asset. That risk belongs to whoever chose the pair.
  * @custom:chains base,arbitrum,unichain,robinhood,ethereum,optimism,polygon,bnb
  */
 contract YieldSpaceHook is ForgeCurveHook {
@@ -46,6 +46,9 @@ contract YieldSpaceHook is ForgeCurveHook {
 
     /// @notice Seconds in the year the rate is quoted against.
     uint256 public constant SECONDS_PER_YEAR = 365 days;
+
+    /// @notice The longest time to maturity the curve prices: a day short of a year, which keeps the exponent above zero.
+    uint256 public constant MAX_TIME = 364 days;
 
     /// @notice When the claim matures and the curve becomes constant-sum.
     uint256 public immutable maturity;
@@ -89,13 +92,14 @@ contract YieldSpaceHook is ForgeCurveHook {
 
     /**
      * @notice The curve's exponent right now, in 18 decimals. One at maturity, smaller the further out it is.
-     * @dev Clamped at one year: beyond that the exponent would go to zero and the curve would stop being a market.
-     * A pool for a longer-dated claim simply prices it as one-year paper until it comes inside the window, which is
-     * wrong but bounded, and is stated as a limitation rather than hidden.
+     * @dev The time to maturity is clamped to {MAX_TIME}, one day short of a year: at a full year the exponent would
+     * reach zero, `x^0 + y^0` is constant, and the curve stops being a market (it would quote about 84 units out for
+     * 1 in on a balanced 100/100 pool). A pool for a longer-dated claim therefore prices it as paper 364 days out until
+     * it comes inside the window, which is wrong but bounded, and is stated as a limitation rather than hidden.
      */
     function exponent() public view returns (UD60x18) {
         uint256 remaining = timeToMaturity();
-        if (remaining >= SECONDS_PER_YEAR) return ud(1); // effectively zero, the steepest the curve gets
+        if (remaining > MAX_TIME) remaining = MAX_TIME;
         UD60x18 t = ud((remaining * 1e18) / SECONDS_PER_YEAR);
         return ud(1e18).sub(t);
     }

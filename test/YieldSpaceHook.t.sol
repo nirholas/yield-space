@@ -280,4 +280,53 @@ contract YieldSpaceHookTest is ForgeTest {
         // Reserves at one to one put the claim at par, so there is no discount and no yield to report.
         assertEq(hook.impliedRate(), 0);
     }
+
+    function test_aOneWeiSwapCannotBuyMoreThanOneWei() public {
+        // The balanced pool is at par, so a single wei in is worth at most a single wei out. The power function's
+        // approximation error is thousands of wei at these reserves, and rounding it towards the trader once sold
+        // that error for one wei of input.
+        uint256 start0 = IERC20(Currency.unwrap(currency0)).balanceOf(address(this));
+        BalanceDelta claimIn = swap(poolKey, false, -1, ZERO_BYTES);
+        assertLe(
+            uint256(uint128(claimIn.amount0())), 1, "one wei of the claim bought more than a wei of the underlying"
+        );
+        BalanceDelta underlyingIn = swap(poolKey, true, -1, ZERO_BYTES);
+        assertLe(
+            uint256(uint128(underlyingIn.amount1())), 1, "one wei of the underlying bought more than a wei of the claim"
+        );
+        assertLe(IERC20(Currency.unwrap(currency0)).balanceOf(address(this)), start0 + 1, "dust swaps paid the trader");
+    }
+
+    function testFuzz_aRoundTripNeverPaysTheTrader(uint96 size, bool zeroForOne) public {
+        // Sell an amount, then buy exactly that amount back: the trader must end with no more of either currency.
+        uint256 amount = bound(size, 1, 30e18);
+        IERC20 tin = IERC20(Currency.unwrap(zeroForOne ? currency0 : currency1));
+        IERC20 tout = IERC20(Currency.unwrap(zeroForOne ? currency1 : currency0));
+        uint256 startIn = tin.balanceOf(address(this));
+        uint256 startOut = tout.balanceOf(address(this));
+        swap(poolKey, zeroForOne, -int256(amount), ZERO_BYTES);
+        swap(poolKey, !zeroForOne, int256(amount), ZERO_BYTES);
+        assertEq(tin.balanceOf(address(this)), startIn, "the input currency came back exactly");
+        assertLe(tout.balanceOf(address(this)), startOut, "the round trip paid the trader");
+    }
+
+    function test_aLaterDepositPaysAtLeastItsProRataShareOfBothReserves() public {
+        // Rounding a deposit down hands the depositor a fraction of a unit per side from everyone already in. Tiny
+        // per deposit, but the direction is wrong, so the amounts taken are rounded up instead.
+        swap(poolKey, true, -3e18, ZERO_BYTES);
+        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 supply = hook.totalSupply();
+        uint256 before0 = IERC20(Currency.unwrap(currency0)).balanceOf(address(this));
+        uint256 before1 = IERC20(Currency.unwrap(currency1)).balanceOf(address(this));
+        uint256 sharesBefore = hook.balanceOf(address(this));
+
+        _add(1e12, 1e12);
+
+        uint256 minted = hook.balanceOf(address(this)) - sharesBefore;
+        uint256 paid0 = before0 - IERC20(Currency.unwrap(currency0)).balanceOf(address(this));
+        uint256 paid1 = before1 - IERC20(Currency.unwrap(currency1)).balanceOf(address(this));
+        assertGt(minted, 0, "the deposit minted shares");
+        assertGe(paid0 * supply, minted * r0, "paid less currency0 than the shares are worth");
+        assertGe(paid1 * supply, minted * r1, "paid less currency1 than the shares are worth");
+    }
 }

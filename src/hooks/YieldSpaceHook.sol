@@ -50,6 +50,10 @@ contract YieldSpaceHook is ForgeCurveHook {
     /// @notice The longest time to maturity the curve prices: a day short of a year, which keeps the exponent above zero.
     uint256 public constant MAX_TIME = 364 days;
 
+    /// @notice The relative error every power is widened by, in 18 decimals: one part in 10^14. The power function's
+    /// own error is a few parts in 10^17 at the reserves and exponents this curve sees, so this covers it with room.
+    uint256 public constant MAX_POW_RELATIVE_ERROR = 1e4;
+
     /// @notice When the claim matures and the curve becomes constant-sum.
     uint256 public immutable maturity;
 
@@ -138,33 +142,59 @@ contract YieldSpaceHook is ForgeCurveHook {
         return net;
     }
 
-    /// @notice The curve's answer before the fee.
+    /**
+     * @notice The curve's answer before the fee.
+     * @dev Every rounding step is directed against the trader. The power function is an approximation with no stated
+     * error bound, and at real reserves its error is thousands of wei, far more than a dust trade is worth: left to
+     * round either way, a single wei in could buy that error out of the pool and a same-block round trip could pay.
+     * So each power is widened by {MAX_POW_RELATIVE_ERROR} in whichever direction favours the pool: `k` and the
+     * side left after the trade are taken high, the side the trade lands on is taken low. A trade too small to clear
+     * that margin pays out nothing, and every other trade gives up at most a few parts in 10^12 of the reserve it
+     * buys from (the margin is raised to `1/a`), which is not a price.
+     */
     function quoteGross(bool zeroForOne, bool exactInput, uint256 specifiedAmount) public view returns (uint256) {
         (uint256 reserve0, uint256 reserve1) = reserves();
         if (reserve0 == 0 || reserve1 == 0) revert NoLiquidity();
 
         UD60x18 a = exponent();
-        UD60x18 k = ud(reserve0).pow(a).add(ud(reserve1).pow(a));
+        UD60x18 inverse = ud(1e18).div(a);
+        uint256 k = _powUp(reserve0, a) + _powUp(reserve1, a);
         (uint256 reserveIn, uint256 reserveOut) = zeroForOne ? (reserve0, reserve1) : (reserve1, reserve0);
 
         if (exactInput) {
             // The side coming out after the trade: (k - (in + dx)^a)^(1/a).
-            UD60x18 consumed = ud(reserveIn + specifiedAmount).pow(a);
-            if (consumed.unwrap() >= k.unwrap()) revert InsufficientReserves();
-            uint256 remainingOut = k.sub(consumed).pow(ud(1e18).div(a)).unwrap();
+            uint256 consumed = _powDown(reserveIn + specifiedAmount, a);
+            if (consumed >= k) revert InsufficientReserves();
+            uint256 remainingOut = _powUp(k - consumed, inverse);
             if (remainingOut >= reserveOut) return 0;
             return reserveOut - remainingOut;
         }
 
         // The side going in after the trade: (k - (out - dy)^a)^(1/a).
         if (specifiedAmount >= reserveOut) revert InsufficientReserves();
-        UD60x18 left = ud(reserveOut - specifiedAmount).pow(a);
-        if (left.unwrap() >= k.unwrap()) revert InsufficientReserves();
-        uint256 requiredIn = k.sub(left).pow(ud(1e18).div(a)).unwrap();
+        uint256 left = _powDown(reserveOut - specifiedAmount, a);
+        if (left >= k) revert InsufficientReserves();
+        uint256 requiredIn = _powUp(k - left, inverse);
         if (requiredIn <= reserveIn) revert InsufficientReserves();
-        // Rounded up by one wei: every operation above rounds down, and an exact-output quote that rounds down is
-        // one the pool cannot honour.
-        return (requiredIn - reserveIn) + 1;
+        return requiredIn - reserveIn;
+    }
+
+    /// @dev `x^y` widened upwards past the power function's approximation error, plus one wei for the truncation.
+    function _powUp(uint256 x, UD60x18 y) private pure returns (uint256) {
+        uint256 raw = ud(x).pow(y).unwrap();
+        return raw + _mulUp(raw, MAX_POW_RELATIVE_ERROR) + 1;
+    }
+
+    /// @dev `x^y` narrowed downwards past the power function's approximation error, floored at zero.
+    function _powDown(uint256 x, UD60x18 y) private pure returns (uint256) {
+        uint256 raw = ud(x).pow(y).unwrap();
+        uint256 margin = _mulUp(raw, MAX_POW_RELATIVE_ERROR) + 1;
+        return raw > margin ? raw - margin : 0;
+    }
+
+    /// @dev `a * b / 1e18`, rounded up.
+    function _mulUp(uint256 a, uint256 b) private pure returns (uint256) {
+        return (a * b + 1e18 - 1) / 1e18;
     }
 
     /// @notice The fee a swap would pay, in the unspecified currency.
